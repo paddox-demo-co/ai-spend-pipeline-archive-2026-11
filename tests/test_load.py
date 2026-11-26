@@ -42,9 +42,52 @@ def test_through_stops_at_the_given_day(dirs):
     assert load(db, landing, reference, through="2026-07-01") == 1
 
 
-def test_a_file_missing_a_column_stops_the_load_and_says_which(dirs):
+def test_a_file_missing_a_cost_column_entirely_stops_the_load(dirs):
+    landing, reference, db = dirs
+    no_cost = ["usage_date", "api_key_id", "model", "tokens"]
+    write(landing / "2026-07-01.csv", no_cost, [["2026-07-01", "key-a", "gpt-4o", 1000]])
+    with pytest.raises(SystemExit, match="missing column.*cost_usd"):
+        load(db, landing, reference)
+
+
+def test_a_file_missing_some_other_required_column_stops_the_load(dirs):
+    landing, reference, db = dirs
+    no_tokens = ["usage_date", "api_key_id", "model", "cost_usd"]
+    write(landing / "2026-07-01.csv", no_tokens, [["2026-07-01", "key-a", "gpt-4o", "0.50"]])
+    with pytest.raises(SystemExit, match="missing column.*tokens"):
+        load(db, landing, reference)
+
+
+def test_a_file_with_cost_renamed_to_cost_still_loads(dirs):
     landing, reference, db = dirs
     renamed = ["usage_date", "api_key_id", "model", "tokens", "cost"]
     write(landing / "2026-07-01.csv", renamed, [["2026-07-01", "key-a", "gpt-4o", 1000, "0.50"]])
-    with pytest.raises(SystemExit, match="missing column.*cost_usd"):
+    assert load(db, landing, reference) == 1
+    cost = duckdb.connect(db).execute("select cost_usd from raw.azure_openai_usage").fetchone()[0]
+    assert float(cost) == 0.50
+
+
+def test_mixed_cost_and_cost_usd_files_both_load(dirs):
+    landing, reference, db = dirs
+    write(landing / "2026-07-01.csv", HEADER, [["2026-07-01", "key-a", "gpt-4o", 1000, "0.50"]])
+    renamed = ["usage_date", "api_key_id", "model", "tokens", "cost"]
+    write(landing / "2026-07-02.csv", renamed, [["2026-07-02", "key-a", "gpt-4o", 2000, "1.00"]])
+    assert load(db, landing, reference) == 2
+    total = duckdb.connect(db).execute("select sum(cost_usd) from raw.azure_openai_usage").fetchone()[0]
+    assert float(total) == 1.50
+
+
+def test_identical_resend_for_the_same_day_is_not_double_counted(dirs):
+    landing, reference, db = dirs
+    rows = [["2026-07-01", "key-a", "gpt-4o", 1000, "0.50"]]
+    write(landing / "2026-07-01.csv", HEADER, rows)
+    write(landing / "2026-07-01-retry.csv", HEADER, rows)
+    assert load(db, landing, reference) == 1
+
+
+def test_conflicting_files_for_the_same_day_stop_the_load(dirs):
+    landing, reference, db = dirs
+    write(landing / "2026-07-01.csv", HEADER, [["2026-07-01", "key-a", "gpt-4o", 1000, "0.50"]])
+    write(landing / "2026-07-01-retry.csv", HEADER, [["2026-07-01", "key-a", "gpt-4o", 1500, "0.75"]])
+    with pytest.raises(SystemExit, match="2026-07-01.*disagree"):
         load(db, landing, reference)
