@@ -2,10 +2,14 @@
 
 The warehouse is rebuilt from the landing files on every run, so a reload is just a
 run "through" a given day. A file that is missing a required column stops the load.
+A day that has more than one landing file is only safe when every file for that day
+is byte-identical (a resend); anything else stops the load so no one has to guess
+which file is right.
 """
 
 import argparse
 import csv
+import hashlib
 import sys
 from pathlib import Path
 
@@ -24,6 +28,30 @@ def check_columns(files: list[Path]) -> None:
             raise SystemExit(f"{path.name}: missing column(s) {', '.join(missing)}; found {', '.join(header)}")
 
 
+def dedupe_same_day_files(files: list[Path]) -> list[Path]:
+    """Collapse multiple files landed for the same day into one.
+
+    Files for a day are grouped by the date prefix of their name. If every file for
+    a day hashes the same (a resend of the same data), only one is kept. If they
+    differ, the load stops: no one has to guess which file is right.
+    """
+    by_date: dict[str, list[Path]] = {}
+    for f in files:
+        by_date.setdefault(f.name[:10], []).append(f)
+
+    kept = []
+    for date, day_files in sorted(by_date.items()):
+        if len(day_files) == 1:
+            kept.append(day_files[0])
+            continue
+        hashes = {hashlib.sha256(f.read_bytes()).hexdigest() for f in day_files}
+        names = ", ".join(f.name for f in sorted(day_files))
+        if len(hashes) > 1:
+            raise SystemExit(f"{date}: {len(day_files)} landing files disagree ({names}); load stopped")
+        kept.append(sorted(day_files)[0])
+    return kept
+
+
 def load(db: str, landing: Path, reference: Path, through: str | None = None) -> int:
     files = sorted(landing.glob("*.csv"))
     if through:
@@ -31,6 +59,7 @@ def load(db: str, landing: Path, reference: Path, through: str | None = None) ->
     if not files:
         raise SystemExit("no landing files to load")
     check_columns(files)
+    files = dedupe_same_day_files(files)
 
     con = duckdb.connect(db)
     con.execute("create schema if not exists raw")

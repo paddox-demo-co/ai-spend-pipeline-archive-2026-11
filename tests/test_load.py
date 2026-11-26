@@ -48,3 +48,19 @@ def test_a_file_missing_a_column_stops_the_load_and_says_which(dirs):
     write(landing / "2026-07-01.csv", renamed, [["2026-07-01", "key-a", "gpt-4o", 1000, "0.50"]])
     with pytest.raises(SystemExit, match="missing column.*cost_usd"):
         load(db, landing, reference)
+
+
+def test_identical_resend_for_the_same_day_is_not_double_counted(dirs):
+    landing, reference, db = dirs
+    rows = [["2026-07-01", "key-a", "gpt-4o", 1000, "0.50"]]
+    write(landing / "2026-07-01.csv", HEADER, rows)
+    write(landing / "2026-07-01-retry.csv", HEADER, rows)
+    assert load(db, landing, reference) == 1
+
+
+def test_conflicting_files_for_the_same_day_stop_the_load(dirs):
+    landing, reference, db = dirs
+    write(landing / "2026-07-01.csv", HEADER, [["2026-07-01", "key-a", "gpt-4o", 1000, "0.50"]])
+    write(landing / "2026-07-01-retry.csv", HEADER, [["2026-07-01", "key-a", "gpt-4o", 1500, "0.75"]])
+    with pytest.raises(SystemExit, match="2026-07-01.*disagree"):
+        load(db, landing, reference)
